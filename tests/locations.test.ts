@@ -91,6 +91,13 @@ describe('Geographic Master Data & Locations API', () => {
     expect(normalRes.status).toBe(200);
     expect(normalRes.body.data.items.length).toBeGreaterThanOrEqual(1);
 
+    const mandalPrefixRes = await request(app).get('/api/locations/search?q=M&type=mandal');
+    expect(mandalPrefixRes.status).toBe(200);
+    expect(mandalPrefixRes.body.data.items.length).toBeGreaterThanOrEqual(1);
+    expect(
+      mandalPrefixRes.body.data.items.every((item: { type: string }) => item.type === 'mandal')
+    ).toBe(true);
+
     const regexPayloadRes = await request(app).get('/api/locations/search?q=.*%2B%3F');
     expect(regexPayloadRes.status).toBe(200);
     expect(regexPayloadRes.body.data.items).toEqual([]);

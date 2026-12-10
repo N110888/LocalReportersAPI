@@ -36,7 +36,7 @@ const villagesQuerySchema = z.object({
 });
 
 const searchQuerySchema = z.object({
-  q: z.string().trim().min(2).max(60),
+  q: z.string().trim().min(1).max(60),
   type: z.enum(LOCATION_LEVELS).optional(),
   stateId: objectIdString.optional(),
   limit: z.coerce.number().int().min(1).max(50).default(20)

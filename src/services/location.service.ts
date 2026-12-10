@@ -720,10 +720,18 @@ export async function searchLocations(params: {
     }
   }
 
-  return mergeLocations([...pool, ...villageMatches], customDocs.map(normalizeCustomDoc)).slice(
-    0,
-    params.limit
+  const combined = mergeLocations(
+    [...pool, ...villageMatches],
+    customDocs.map(normalizeCustomDoc)
   );
+  const qLower = params.q.trim().toLowerCase();
+  combined.sort((a, b) => {
+    const aStarts = a.name.toLowerCase().startsWith(qLower) ? 0 : 1;
+    const bStarts = b.name.toLowerCase().startsWith(qLower) ? 0 : 1;
+    if (aStarts !== bStarts) return aStarts - bStarts;
+    return a.name.localeCompare(b.name);
+  });
+  return combined.slice(0, params.limit);
 }
 
 export async function resolveLocationsByIds(

@@ -17,6 +17,34 @@ import { validateRequest } from '../middlewares/validate';
 import { asyncHandler } from '../utils/asyncHandler';
 
 const objectIdString = z.string().regex(/^[0-9a-fA-F]{24}$/, 'Invalid identifier');
+const yearMonthRegex = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+const workExperienceSchema = z
+  .object({
+    organizationId: objectIdString.nullish(),
+    organizationName: z.string().trim().min(2).max(150).nullish(),
+    roleTitle: z.string().trim().min(2).max(100).nullish(),
+    startDate: z
+      .string()
+      .trim()
+      .regex(yearMonthRegex, 'Start date must be in YYYY-MM format'),
+    endDate: z
+      .string()
+      .trim()
+      .regex(yearMonthRegex, 'End date must be in YYYY-MM format')
+      .nullish(),
+    isCurrent: z.boolean().default(false)
+  })
+  .refine((item) => Boolean(item.organizationId || item.organizationName?.trim()), {
+    message: 'Select a media organization or enter an organization name'
+  })
+  .refine((item) => item.isCurrent || Boolean(item.endDate), {
+    message: 'End date is required when not currently working at the organization'
+  })
+  .refine((item) => !item.endDate || item.endDate >= item.startDate, {
+    message: 'End date must be on or after start date'
+  });
+
 const queryBoolean = z
   .enum(['true', 'false'])
   .transform((value) => value === 'true')
@@ -28,8 +56,9 @@ const registerSchema = z.object({
   profilePhotoKey: z.string().trim().min(3).max(300).optional(),
   publicBio: z.string().trim().max(600).optional(),
   isIndependent: z.boolean(),
-  organizationId: objectIdString.optional(),
-  organizationName: z.string().trim().min(2).max(150).optional(),
+  organizationId: objectIdString.nullish(),
+  organizationName: z.string().trim().min(2).max(150).nullish(),
+  experiences: z.array(workExperienceSchema).max(3).optional(),
   designation: z.enum(JOURNALIST_DESIGNATIONS),
   categories: z.array(z.enum(NEWS_CATEGORIES)).min(1).max(10),
   coverageLocationIds: z.array(objectIdString).min(1).max(30),
@@ -47,8 +76,9 @@ const updateProfileSchema = z
     profilePhotoKey: z.string().trim().max(300).optional(),
     publicBio: z.string().trim().max(600).optional(),
     isIndependent: z.boolean().optional(),
-    organizationId: objectIdString.optional(),
-    organizationName: z.string().trim().min(2).max(150).optional(),
+    organizationId: objectIdString.nullish(),
+    organizationName: z.string().trim().min(2).max(150).nullish(),
+    experiences: z.array(workExperienceSchema).max(3).optional(),
     designation: z.enum(JOURNALIST_DESIGNATIONS).optional(),
     categories: z.array(z.enum(NEWS_CATEGORIES)).min(1).max(10).optional(),
     coverageLocationIds: z.array(objectIdString).min(1).max(30).optional(),
