@@ -266,4 +266,139 @@ describe('Journalist Registration, Public Search & Profile Ownership', () => {
       });
     expect(adminReg.status).toBe(403);
   });
+
+  it('supports up to 3 media organization experiences with dates and enforces limits', async () => {
+    setOtpProviderForTests(testOtpProvider);
+    await seedLocations();
+    await seedOrganizations();
+    const app = createApp(env);
+
+    const mandal = await Location.findOne({ type: 'mandal' }).lean();
+    const orgs = await Organization.find({ isActive: true }).limit(2).lean();
+    expect(mandal).toBeTruthy();
+    expect(orgs.length).toBeGreaterThanOrEqual(2);
+
+    const auth = await authenticateMobile(app, '9888877771', 'journalist');
+
+    // Reject > 3 experiences
+    const tooManyRes = await request(app)
+      .post('/api/journalists/register')
+      .set('Authorization', `Bearer ${auth.accessToken}`)
+      .send({
+        fullName: 'Multi Outlet Reporter',
+        isIndependent: false,
+        designation: 'reporter',
+        categories: ['civic_issues'],
+        coverageLocationIds: [String(mandal!._id)],
+        experiences: [
+          { organizationName: 'Outlet 1', startDate: '2024-01', isCurrent: true },
+          { organizationName: 'Outlet 2', startDate: '2022-01', endDate: '2023-12', isCurrent: false },
+          { organizationName: 'Outlet 3', startDate: '2020-01', endDate: '2021-12', isCurrent: false },
+          { organizationName: 'Outlet 4', startDate: '2018-01', endDate: '2019-12', isCurrent: false }
+        ]
+      });
+    expect(tooManyRes.status).toBe(400);
+
+    // Reject endDate earlier than startDate
+    const badDatesRes = await request(app)
+      .post('/api/journalists/register')
+      .set('Authorization', `Bearer ${auth.accessToken}`)
+      .send({
+        fullName: 'Multi Outlet Reporter',
+        isIndependent: false,
+        designation: 'reporter',
+        categories: ['civic_issues'],
+        coverageLocationIds: [String(mandal!._id)],
+        experiences: [
+          {
+            organizationName: 'Outlet 1',
+            startDate: '2024-05',
+            endDate: '2024-01',
+            isCurrent: false
+          }
+        ]
+      });
+    expect(badDatesRes.status).toBe(400);
+
+    // Register with 3 valid experiences (current org synced as primary)
+    const regRes = await request(app)
+      .post('/api/journalists/register')
+      .set('Authorization', `Bearer ${auth.accessToken}`)
+      .send({
+        fullName: 'Multi Outlet Reporter',
+        isIndependent: false,
+        designation: 'correspondent',
+        categories: ['civic_issues'],
+        coverageLocationIds: [String(mandal!._id)],
+        experiences: [
+          {
+            organizationId: String(orgs[1]._id),
+            organizationName: orgs[1].name,
+            roleTitle: 'District Correspondent',
+            startDate: '2019-03',
+            endDate: '2022-08',
+            isCurrent: false
+          },
+          {
+            organizationId: String(orgs[0]._id),
+            organizationName: orgs[0].name,
+            roleTitle: 'Senior Reporter',
+            startDate: '2022-09',
+            endDate: null,
+            isCurrent: true
+          },
+          {
+            organizationId: null,
+            organizationName: 'Deccan Wire',
+            roleTitle: null,
+            startDate: '2017-01',
+            endDate: '2019-02',
+            isCurrent: false
+          }
+        ]
+      });
+    expect(regRes.status).toBe(201);
+    const createdProfile = regRes.body.data.profile;
+    expect(createdProfile.experiences).toHaveLength(3);
+    expect(createdProfile.experiences[0].isCurrent).toBe(true);
+    expect(createdProfile.experiences[0].organizationName).toBe(orgs[0].name);
+    expect(createdProfile.organization?.name).toBe(orgs[0].name);
+
+    // Update profile experiences via PUT /profile
+    const updRes = await request(app)
+      .put('/api/journalists/profile')
+      .set('Authorization', `Bearer ${auth.accessToken}`)
+      .send({
+        isIndependent: false,
+        experiences: [
+          {
+            organizationId: String(orgs[0]._id),
+            organizationName: orgs[0].name,
+            roleTitle: 'Bureau Chief',
+            startDate: '2022-09',
+            isCurrent: true
+          },
+          {
+            organizationName: 'Deccan Wire Archive',
+            roleTitle: 'Desk Reporter',
+            startDate: '2018-01',
+            endDate: '2022-08',
+            isCurrent: false
+          }
+        ]
+      });
+    expect(updRes.status).toBe(200);
+    expect(updRes.body.data.profile.experiences).toHaveLength(2);
+    expect(updRes.body.data.profile.experiences[0].roleTitle).toBe('Bureau Chief');
+
+    // Approve & search by past experience organization name
+    await JournalistProfile.updateOne(
+      { _id: createdProfile.id },
+      { $set: { registrationStatus: 'approved' } }
+    );
+    const searchPastRes = await request(app).get('/api/journalists?q=Deccan%20Wire%20Archive');
+    expect(searchPastRes.status).toBe(200);
+    expect(searchPastRes.body.data.items).toHaveLength(1);
+    expect(searchPastRes.body.data.items[0].experiences).toHaveLength(2);
+  });
 });

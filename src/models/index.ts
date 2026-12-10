@@ -1,7 +1,11 @@
 export { Attachment, type IAttachment } from './Attachment';
 export { AuditLog, type IAuditLog } from './AuditLog';
 export { JournalistCoverage, type IJournalistCoverage } from './JournalistCoverage';
-export { JournalistProfile, type IJournalistProfile } from './JournalistProfile';
+export {
+  JournalistProfile,
+  type IJournalistProfile,
+  type IWorkExperience
+} from './JournalistProfile';
 export { Location, type ILocation } from './Location';
 export { Message, type IMessage } from './Message';
 export { NewsSubmission, type INewsSubmission } from './NewsSubmission';

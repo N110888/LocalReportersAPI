@@ -6,7 +6,8 @@ import {
   Organization,
   User,
   VerificationRequest,
-  type IJournalistProfile
+  type IJournalistProfile,
+  type IWorkExperience
 } from '../models';
 import {
   BadRequestError,
@@ -23,6 +24,15 @@ interface RequestMeta {
   userAgent?: string;
 }
 
+export interface WorkExperienceInput {
+  organizationId?: string;
+  organizationName?: string;
+  roleTitle?: string;
+  startDate: string;
+  endDate?: string;
+  isCurrent: boolean;
+}
+
 export interface RegisterJournalistInput {
   fullName: string;
   email?: string;
@@ -31,6 +41,7 @@ export interface RegisterJournalistInput {
   isIndependent: boolean;
   organizationId?: string;
   organizationName?: string;
+  experiences?: WorkExperienceInput[];
   designation: JournalistDesignation;
   categories: NewsCategory[];
   coverageLocationIds: string[];
@@ -49,6 +60,7 @@ export interface UpdateJournalistInput {
   isIndependent?: boolean;
   organizationId?: string;
   organizationName?: string;
+  experiences?: WorkExperienceInput[];
   designation?: JournalistDesignation;
   categories?: NewsCategory[];
   coverageLocationIds?: string[];
@@ -119,6 +131,99 @@ async function resolveOrganizationInput(
   );
 }
 
+async function resolveExperiencesAndOrganization(input: {
+  isIndependent: boolean;
+  organizationId?: string;
+  organizationName?: string;
+  experiences?: WorkExperienceInput[];
+}) {
+  if (input.experiences !== undefined) {
+    if (input.experiences.length > 3) {
+      throw new BadRequestError(
+        'You can add at most 3 media organization experiences',
+        'MAX_EXPERIENCES_EXCEEDED'
+      );
+    }
+
+    const orgIds = Array.from(
+      new Set(
+        input.experiences
+          .map((e) => e.organizationId)
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+
+    const orgDocs =
+      orgIds.length > 0
+        ? await Organization.find({ _id: { $in: orgIds }, isActive: true })
+            .select('_id name')
+            .lean()
+        : [];
+    const orgMap = new Map(orgDocs.map((o) => [String(o._id), o]));
+
+    if (orgDocs.length !== orgIds.length) {
+      throw new BadRequestError(
+        'One or more selected media organizations were not found or are inactive',
+        'ORGANIZATION_NOT_FOUND'
+      );
+    }
+
+    const resolvedExperiences: IWorkExperience[] = input.experiences
+      .map((item) => {
+        const matchedOrg = item.organizationId ? orgMap.get(item.organizationId) : undefined;
+        const orgName = matchedOrg?.name ?? item.organizationName?.trim() ?? '';
+        if (!orgName) {
+          throw new BadRequestError(
+            'Each organization entry requires a valid organization selection or name',
+            'ORGANIZATION_REQUIRED'
+          );
+        }
+        return {
+          ...(matchedOrg ? { organizationId: matchedOrg._id as mongoose.Types.ObjectId } : {}),
+          organizationName: orgName,
+          ...(item.roleTitle?.trim() ? { roleTitle: item.roleTitle.trim() } : {}),
+          startDate: item.startDate.trim(),
+          ...(!item.isCurrent && item.endDate?.trim() ? { endDate: item.endDate.trim() } : {}),
+          isCurrent: Boolean(item.isCurrent)
+        };
+      })
+      .sort((a, b) => {
+        if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+        return b.startDate.localeCompare(a.startDate);
+      });
+
+    if (input.isIndependent) {
+      return {
+        isIndependent: true,
+        organizationId: undefined,
+        organizationName: undefined,
+        experiences: resolvedExperiences
+      };
+    }
+
+    if (resolvedExperiences.length > 0) {
+      const primaryExp =
+        resolvedExperiences.find((exp) => exp.isCurrent) ?? resolvedExperiences[0];
+      return {
+        isIndependent: false,
+        organizationId: primaryExp.organizationId,
+        organizationName: primaryExp.organizationName,
+        experiences: resolvedExperiences
+      };
+    }
+  }
+
+  const singleOrg = await resolveOrganizationInput(
+    input.isIndependent,
+    input.organizationId,
+    input.organizationName
+  );
+  return {
+    ...singleOrg,
+    experiences: input.experiences !== undefined ? [] : undefined
+  };
+}
+
 async function resolveCoverageLocations(
   coverageLocationIds: string[],
   primaryLocationId?: string
@@ -179,6 +284,7 @@ export async function hydrateJournalistProfiles(
     isIndependent: boolean;
     organizationId?: unknown;
     organizationName?: string;
+    experiences?: IWorkExperience[];
     designation: string;
     categories: string[];
     yearsOfExperience?: number;
@@ -233,6 +339,14 @@ export async function hydrateJournalistProfiles(
             id: p.organizationId ? String(p.organizationId) : null,
             name: p.organizationName ?? null
           },
+      experiences: (p.experiences ?? []).map((exp) => ({
+        organizationId: exp.organizationId ? String(exp.organizationId) : null,
+        organizationName: exp.organizationName,
+        roleTitle: exp.roleTitle ?? null,
+        startDate: exp.startDate,
+        endDate: exp.isCurrent ? null : exp.endDate ?? null,
+        isCurrent: Boolean(exp.isCurrent)
+      })),
       designation: p.designation,
       categories: p.categories,
       yearsOfExperience: p.yearsOfExperience ?? null,
@@ -288,11 +402,12 @@ export async function registerJournalist(
     );
   }
 
-  const orgDetails = await resolveOrganizationInput(
-    input.isIndependent,
-    input.organizationId,
-    input.organizationName
-  );
+  const orgDetails = await resolveExperiencesAndOrganization({
+    isIndependent: input.isIndependent,
+    organizationId: input.organizationId,
+    organizationName: input.organizationName,
+    experiences: input.experiences
+  });
   const locations = await resolveCoverageLocations(
     input.coverageLocationIds,
     input.primaryLocationId
@@ -310,6 +425,7 @@ export async function registerJournalist(
     isIndependent: orgDetails.isIndependent,
     organizationId: orgDetails.organizationId,
     organizationName: orgDetails.organizationName,
+    experiences: orgDetails.experiences ?? [],
     designation: input.designation,
     categories: uniqueCategories,
     yearsOfExperience: input.yearsOfExperience,
@@ -444,17 +560,24 @@ export async function updateOwnJournalistProfile(
   if (
     input.isIndependent !== undefined ||
     input.organizationId !== undefined ||
-    input.organizationName !== undefined
+    input.organizationName !== undefined ||
+    input.experiences !== undefined
   ) {
     const nextIndependent = input.isIndependent ?? profile.isIndependent;
-    const orgDetails = await resolveOrganizationInput(
-      nextIndependent,
-      input.organizationId ?? (profile.organizationId ? String(profile.organizationId) : undefined),
-      input.organizationName ?? profile.organizationName
-    );
+    const orgDetails = await resolveExperiencesAndOrganization({
+      isIndependent: nextIndependent,
+      organizationId:
+        input.organizationId ??
+        (profile.organizationId ? String(profile.organizationId) : undefined),
+      organizationName: input.organizationName ?? profile.organizationName,
+      experiences: input.experiences
+    });
     profile.isIndependent = orgDetails.isIndependent;
     profile.organizationId = orgDetails.organizationId;
     profile.organizationName = orgDetails.organizationName;
+    if (orgDetails.experiences !== undefined) {
+      profile.experiences = orgDetails.experiences;
+    }
   }
 
   if (input.coverageLocationIds !== undefined) {
@@ -616,8 +739,12 @@ export async function searchPublicJournalists(filters: SearchJournalistsQuery) {
   if (filters.category) {
     matchStage.categories = filters.category;
   }
+  const andClauses: Array<Record<string, unknown>> = [];
   if (filters.organizationId) {
-    matchStage.organizationId = new mongoose.Types.ObjectId(filters.organizationId);
+    const orgObjId = new mongoose.Types.ObjectId(filters.organizationId);
+    andClauses.push({
+      $or: [{ organizationId: orgObjId }, { 'experiences.organizationId': orgObjId }]
+    });
   }
   if (filters.isIndependent !== undefined) {
     matchStage.isIndependent = filters.isIndependent;
@@ -627,7 +754,16 @@ export async function searchPublicJournalists(filters: SearchJournalistsQuery) {
   }
   if (filters.q && filters.q.trim()) {
     const regex = new RegExp(escapeRegExp(filters.q.trim()), 'i');
-    matchStage.$or = [{ fullName: regex }, { organizationName: regex }];
+    andClauses.push({
+      $or: [
+        { fullName: regex },
+        { organizationName: regex },
+        { 'experiences.organizationName': regex }
+      ]
+    });
+  }
+  if (andClauses.length > 0) {
+    matchStage.$and = andClauses;
   }
 
   const skip = (filters.page - 1) * filters.limit;
